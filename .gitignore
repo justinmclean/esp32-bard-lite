@@ -2,3 +2,5 @@ data/
 firmware/.pio/
 __pycache__/
 /bard
+weights/
+/hf-upload/

@@ -31,7 +31,14 @@ about one word in 30 is invented.
 ## The model
 
 The trained model is in this repo: **`firmware/model/model.bin`** (1.5 MB), with its
-tokeniser `firmware/model/tokenizer.json`. `model.bin` is 4-bit weights in the layout from
+tokeniser `firmware/model/tokenizer.json`.
+
+The same files, with a model card and the full-precision weights for fine-tuning
+(`bard-lite.safetensors`, 11 MB), are on Hugging Face:
+[jmclean/esp32-bard-lite](https://huggingface.co/jmclean/esp32-bard-lite).
+`training/weights.py` turns those weights into a checkpoint training can start from.
+
+`model.bin` is 4-bit weights in the layout from
 [slvDev/esp32-ai](https://github.com/slvDev/esp32-ai), whose inference code
 (`firmware/src/llm.h`) runs it.
 
