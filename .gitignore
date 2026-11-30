@@ -1,0 +1,4 @@
+data/
+firmware/.pio/
+__pycache__/
+/bard

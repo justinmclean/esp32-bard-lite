@@ -1,0 +1,276 @@
+// Bard Lite on the M5Stack CoreS3 / CoreS3 SE: a small model, trained from scratch on
+// Shakespeare's plays, writes a scene, and the CoreS3 types it into your computer as a USB
+// keyboard.
+// Open any text editor, tap Write a scene, click into the editor during the countdown, and
+// the lines appear as the model writes them. Nothing is installed on the computer: it just
+// sees a keyboard.
+//
+// Typing starts off, so it only writes on its own screen until you turn typing on.
+// Serial (115200): "write" writes a scene; "shot" saves the screen (tools/screenshot.py);
+// "tap X Y" touches the screen there.
+#include <M5Unified.h>
+#include "USB.h"
+#include "USBHIDKeyboard.h"
+#include "esp_partition.h"
+#include "llm.h"
+#include "vocab.h"
+
+#ifndef MODEL_OFFSET
+#define MODEL_OFFSET 0xA70000               // 0xC00000 in flash: after the other demos' models
+#endif
+static const float TEMPERATURE = 0.8f;
+static const int TOP_K = 40;
+
+static USBHIDKeyboard keyboard;
+static Model model;
+static Scratch s;
+
+// ---- the model -------------------------------------------------------------------------------
+static void fatal(const char *msg) {
+  M5.Display.fillScreen(TFT_MAROON);
+  M5.Display.setTextColor(TFT_WHITE);
+  M5.Display.setCursor(8, 8);
+  M5.Display.setFont(&fonts::Font2);
+  M5.Display.print(msg);
+  for (;;) { Serial.printf("FATAL: %s\n", msg); delay(2000); }
+}
+
+static void *ps(size_t n) { void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM); if (!p) fatal("out of PSRAM"); return p; }
+static void *sram(size_t n) { void *p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); if (!p) fatal("out of RAM"); return p; }
+
+static void loadModel() {
+  const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "model");
+  if (!part) fatal("no model partition");
+  const void *base;
+  esp_partition_mmap_handle_t h;
+  if (esp_partition_mmap(part, MODEL_OFFSET, part->size - MODEL_OFFSET, ESP_PARTITION_MMAP_DATA, &base, &h) != ESP_OK)
+    fatal("could not map the model");
+  if (llm_load((const uint8_t *)base, &model)) fatal("no model at 0xC00000: pio run -t upload_model");
+  if (model.out_vocab != VOCAB_N) fatal("model and vocab.h don't match");
+  Cfg *c = &model.c;
+  int D = c->dim, L = c->n_layers, P = c->ple_dim, F = c->ffn, S = c->seq_len;
+  s.x = (float *)sram(D * 4);
+  s.h = (float *)sram((F > D ? F : D) * 4);
+  s.qkv = (float *)sram(3 * D * 4);
+  s.att = (float *)sram(D * 4);
+  s.g1 = (float *)sram(F * 4);
+  s.g2 = (float *)sram((P > F ? P : F) * 4);
+  s.ple = (float *)sram(L * P * 4);
+  s.tmpP = (float *)sram(L * P * 4);
+  s.trow = (float *)sram(L * P * 4);
+  s.scores = (float *)sram(S * 4);
+  s.logits = (float *)ps((size_t)model.out_vocab * 4);
+  s.kcache = (float *)ps((size_t)L * S * D * 4);
+  s.vcache = (float *)ps((size_t)L * S * D * 4);
+}
+
+// The next token: temperature 0.8 over the 40 likeliest.
+static int sample() {
+  static int top[TOP_K];
+  int n = 0;
+  for (int v = 0; v < model.out_vocab; v++) {
+    if (n < TOP_K) { top[n++] = v; }
+    else {
+      int lo = 0;
+      for (int i = 1; i < TOP_K; i++) if (s.logits[top[i]] < s.logits[top[lo]]) lo = i;
+      if (s.logits[v] > s.logits[top[lo]]) top[lo] = v;
+      else continue;
+    }
+  }
+  float mx = -1e30f, p[TOP_K], sum = 0;
+  for (int i = 0; i < n; i++) mx = fmaxf(mx, s.logits[top[i]]);
+  for (int i = 0; i < n; i++) { p[i] = expf((s.logits[top[i]] - mx) / TEMPERATURE); sum += p[i]; }
+  float r = (esp_random() / 4294967296.0f) * sum;
+  for (int i = 0; i < n; i++) { r -= p[i]; if (r <= 0) return top[i]; }
+  return top[n - 1];
+}
+
+// ---- screen ------------------------------------------------------------------------------
+static int W, H;
+static const int TOP_H = 28, TEXT_Y = 30, BTN_Y = 272, BTN_H = 42;
+static M5Canvas page(&M5.Display);
+static bool typing = false;                 // type into the computer too: off until you turn it on
+static String text;                         // the scene so far
+
+static void drawTop(const char *right) {
+  M5.Display.fillRect(0, 0, W, TOP_H, TFT_NAVY);
+  M5.Display.setTextColor(TFT_WHITE, TFT_NAVY);
+  M5.Display.setFont(&fonts::FreeSansBold9pt7b);
+  M5.Display.setTextDatum(middle_left);
+  M5.Display.drawString("Bard Lite", 8, TOP_H / 2);
+  M5.Display.setFont(&fonts::Font2);
+  M5.Display.setTextDatum(middle_right);
+  M5.Display.drawString(right, W - 8, TOP_H / 2);
+}
+
+static void drawButtons(bool busy) {
+  M5.Display.fillRoundRect(6, BTN_Y, W / 2 - 9, BTN_H, 8, busy ? TFT_DARKGREY : TFT_DARKCYAN);
+  M5.Display.fillRoundRect(W / 2 + 3, BTN_Y, W / 2 - 9, BTN_H, 8, typing ? TFT_DARKGREEN : TFT_DARKGREY);
+  M5.Display.setFont(&fonts::FreeSansBold9pt7b);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextColor(TFT_WHITE);
+  M5.Display.drawString(busy ? "Writing..." : "Write a scene", W / 4, BTN_Y + BTN_H / 2);
+  M5.Display.drawString(typing ? "Typing: on" : "Typing: off", 3 * W / 4, BTN_Y + BTN_H / 2);
+}
+
+// The scene, word-wrapped, showing the end of it: older lines scroll off the top.
+static void drawText() {
+  page.fillSprite(TFT_BLACK);
+  page.setFont(&fonts::Font2);
+  page.setTextColor(TFT_WHITE);
+  page.setTextDatum(top_left);
+  const int lineH = 16, maxW = W - 12, rows = (BTN_Y - TEXT_Y - 4) / lineH;
+  static String lines[64];
+  static bool names[64];                    // a speaker's name: colour it
+  int n = 0;
+  String cur;
+  auto push = [&](const String &l, bool name) {
+    if (n == 64) {
+      for (int i = 1; i < 64; i++) { lines[i - 1] = lines[i]; names[i - 1] = names[i]; }
+      n = 63;
+    }
+    lines[n] = l;
+    names[n++] = name;
+  };
+  // A name is a whole line of its own, ending in a colon, that starts a speech: the first
+  // line, or one after a blank line. A wrapped piece of verse that happens to end in a colon
+  // isn't one.
+  bool startOfSpeech = true, wrapped = false;
+  int i = 0;
+  while (i < (int)text.length()) {
+    if (text[i] == '\n') {
+      push(cur, startOfSpeech && !wrapped && cur.endsWith(":"));
+      startOfSpeech = cur.length() == 0;    // a blank line: the next line starts a speech
+      cur = "";
+      wrapped = false;
+      i++;
+      continue;
+    }
+    int j = i;
+    while (j < (int)text.length() && text[j] != ' ' && text[j] != '\n') j++;
+    String word = text.substring(i, j);
+    String trial = cur.length() ? cur + " " + word : word;
+    if (page.textWidth(trial) > maxW && cur.length()) {
+      push(cur, false);
+      cur = word;
+      wrapped = true;
+      startOfSpeech = false;
+    } else cur = trial;
+    i = j;
+    if (i < (int)text.length() && text[i] == ' ') i++;
+  }
+  push(cur, startOfSpeech && !wrapped && cur.endsWith(":"));
+  int first = max(0, n - rows);
+  for (int k = first; k < n; k++) {
+    page.setTextColor(names[k] ? TFT_YELLOW : TFT_WHITE);
+    page.drawString(lines[k], 6, (k - first) * lineH);
+  }
+  page.pushSprite(0, TEXT_Y);
+}
+
+static void screenshot() {
+  static uint16_t row[320];
+  Serial.printf("SHOT %d %d\n", W, H);
+  for (int y = 0; y < H; y++) {
+    M5.Display.readRect(0, y, W, 1, row);
+    Serial.write((const uint8_t *)row, W * 2);
+  }
+  Serial.flush();
+}
+
+// ---- typing ------------------------------------------------------------------------------
+// One token's text onto the computer, a character at a time, as a US keyboard would type it.
+static void typeOut(const uint8_t *b, int len) {
+  for (int i = 0; i < len; i++) {
+    if (b[i] == '\n') keyboard.write(KEY_RETURN);
+    else if (b[i] >= 32 && b[i] < 127) keyboard.write(b[i]);
+  }
+}
+
+// ---- writing a scene -----------------------------------------------------------------------
+static void writeScene() {
+  drawButtons(true);
+  text = "";
+  if (typing)                               // time to click into a text editor
+    for (int i = 3; i >= 1; i--) {
+      char s[40];
+      snprintf(s, sizeof s, "Click into a text editor: %d", i);
+      text = s;
+      drawText();
+      delay(1000);
+    }
+  text = "";
+  drawTop("writing...");
+  int pos = 0, tok = EOT_ID;
+  int64_t t0 = esp_timer_get_time();
+  llm_forward(&model, tok, pos++, &s);      // start from the end token: a new scene
+  int steps = 0;
+  while (pos < model.c.seq_len) {
+    tok = sample();
+    if (tok == EOT_ID) break;
+    const uint8_t *b = VOCAB_BLOB + VOCAB_OFF[tok];
+    int len = VOCAB_OFF[tok + 1] - VOCAB_OFF[tok];
+    text += String((const char *)b).substring(0, len);
+    if (typing) typeOut(b, len);
+    drawText();
+    llm_forward(&model, tok, pos++, &s);
+    steps++;
+  }
+  if (typing) keyboard.write(KEY_RETURN);
+  float secs = (esp_timer_get_time() - t0) / 1e6f;
+  char r[32];
+  snprintf(r, sizeof r, "%.1f tokens/s", steps / secs);
+  drawTop(r);
+  Serial.printf("\n%s\n--- %d tokens in %.1f s ---\n", text.c_str(), steps, secs);
+  drawButtons(false);
+}
+
+// ---- main ----------------------------------------------------------------------------------
+static int fakeX = -1, fakeY = -1;
+
+void setup() {
+  M5.begin();
+  keyboard.begin();
+  USB.begin();                              // a keyboard and a serial port, both over USB
+  Serial.begin(115200);
+  M5.Display.setRotation(1);                // portrait on the CoreS3, as the other demos
+  W = M5.Display.width();
+  H = M5.Display.height();
+  M5.Display.fillScreen(TFT_BLACK);
+  page.setPsram(true);
+  page.createSprite(W, BTN_Y - TEXT_Y - 2);
+  drawTop("loading...");
+  loadModel();
+  drawTop("trained on Shakespeare");
+  text = "Tap Write a scene. To have it typed into your computer too, open a text editor, "
+         "then turn typing on.";
+  drawText();
+  drawButtons(false);
+}
+
+void loop() {
+  static char line[24];
+  static int len;
+  bool write = false;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      line[len] = 0;
+      if (!strcmp(line, "shot")) screenshot();
+      if (!strcmp(line, "write")) write = true;
+      if (!strncmp(line, "tap ", 4)) sscanf(line + 4, "%d %d", &fakeX, &fakeY);
+      len = 0;
+    } else if (len < 23) line[len++] = c;
+  }
+  M5.update();
+  auto t = M5.Touch.getDetail();
+  int x = fakeX >= 0 ? fakeX : t.x, y = fakeX >= 0 ? fakeY : t.y;
+  bool clicked = fakeX >= 0 || t.wasClicked();
+  fakeX = -1;
+  if (clicked && y >= BTN_Y) {
+    if (x < W / 2) write = true;
+    else { typing = !typing; drawButtons(false); }
+  }
+  if (write) writeScene();
+  delay(5);
+}
