@@ -1,6 +1,6 @@
 #!/bin/bash
 # Train Bard Lite from scratch and export it into firmware/model (about 4 minutes on an
-# Apple M3 MacBook). Needs an esp32-ai checkout (github.com/slvDev/esp32-ai) at $ESP32AI,
+# Apple M3 MacBook). Needs a checkout of github.com/justinmclean/esp32-ai at $ESP32AI,
 # default ~/esp32-ai, and the data from prepare_shakespeare.py.
 #
 # The plays are about 1.5 million tokens. A longer run showed held-out loss best at about
