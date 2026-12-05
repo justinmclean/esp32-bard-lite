@@ -12,6 +12,7 @@
 #include "USB.h"
 #include "USBHIDKeyboard.h"
 #include "esp_partition.h"
+#include "llm_s3.h"     // the ESP32-S3 vector kernels; before llm.h
 #include "llm.h"
 #include "vocab.h"
 
@@ -20,6 +21,9 @@
 #endif
 static const float TEMPERATURE = 0.8f;
 static const int TOP_K = 40;
+// Weights moved from PSRAM to internal RAM, which is faster: about 1 ms a token per 32 KB.
+// 176 KB leaves the app about 40 KB of internal RAM.
+static const size_t SRAM_WEIGHTS = 176 * 1024;
 
 static USBHIDKeyboard keyboard;
 static Model model;
@@ -60,29 +64,20 @@ static void loadModel() {
   s.trow = (float *)sram(L * P * 4);
   s.scores = (float *)sram(S * 4);
   s.logits = (float *)ps((size_t)model.out_vocab * 4);
-  s.kcache = (float *)ps((size_t)L * S * D * 4);
-  s.vcache = (float *)ps((size_t)L * S * D * 4);
+  // The attention cache in 8-bit keys and 16-bit values (LLM_KV_QUANT), in place of floats.
+  llm_kv_quant_bind(&model, &s, ps(llm_kv_main_bytes(&model)), ps(llm_kv_key_bytes(&model)),
+                    sram(llm_kv_hot_bytes(&model)));
+  // The S3's vector instructions, both cores, and SRAM_WEIGHTS of weights in internal RAM.
+  // If this fails, the portable code still runs, more slowly.
+  int n = llm_s3_init(&model, NULL, 1, SRAM_WEIGHTS);
+  Serial.printf("llm_s3_init: %d (%u KB in internal RAM, %u KB internal RAM free)\n", n,
+                (unsigned)(llm_s3_sram_used / 1024),
+                (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
 }
 
 // The next token: temperature 0.8 over the 40 likeliest.
 static int sample() {
-  static int top[TOP_K];
-  int n = 0;
-  for (int v = 0; v < model.out_vocab; v++) {
-    if (n < TOP_K) { top[n++] = v; }
-    else {
-      int lo = 0;
-      for (int i = 1; i < TOP_K; i++) if (s.logits[top[i]] < s.logits[top[lo]]) lo = i;
-      if (s.logits[v] > s.logits[top[lo]]) top[lo] = v;
-      else continue;
-    }
-  }
-  float mx = -1e30f, p[TOP_K], sum = 0;
-  for (int i = 0; i < n; i++) mx = fmaxf(mx, s.logits[top[i]]);
-  for (int i = 0; i < n; i++) { p[i] = expf((s.logits[top[i]] - mx) / TEMPERATURE); sum += p[i]; }
-  float r = (esp_random() / 4294967296.0f) * sum;
-  for (int i = 0; i < n; i++) { r -= p[i]; if (r <= 0) return top[i]; }
-  return top[n - 1];
+  return llm_sample_top_k(s.logits, model.out_vocab, TOP_K, TEMPERATURE, esp_random() / 4294967296.0f);
 }
 
 // ---- screen ------------------------------------------------------------------------------

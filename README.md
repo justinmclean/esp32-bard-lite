@@ -39,15 +39,18 @@ The same files, with a model card and the full-precision weights for fine-tuning
 `training/weights.py` turns those weights into a checkpoint training can start from.
 
 `model.bin` is 4-bit weights in the layout from
-[slvDev/esp32-ai](https://github.com/slvDev/esp32-ai), whose inference code
-(`firmware/src/llm.h`) runs it.
+[slvDev/esp32-ai](https://github.com/slvDev/esp32-ai). The inference code in
+`firmware/src` (`llm.h`, `llm_s3.h` and `llm_s3_dot.S`) is from
+[justinmclean/esp32-ai](https://github.com/justinmclean/esp32-ai) at commit `074f6bd`,
+which adds the ESP32-S3's vector instructions, a quantised attention cache and the second
+core: 7.2 tokens a second became 13.
 
 ## How it works
 
 - **A scene is text:** the device starts the model at its end-of-text token, the point
   where one piece of a play ends and the next begins, and the model writes speeches: a
   speaker's name and a colon, the lines, a blank line, the next speaker. It writes one token
-  at a time, at about 7.5 tokens a second, up to 256 tokens (about 25 lines), or until
+  at a time, at about 13 tokens a second, up to 256 tokens (about 25 lines), or until
   it ends the scene itself.
 - **Sampling:** each token is picked from the 40 likeliest at temperature 0.8, so every
   scene is different.
@@ -158,8 +161,11 @@ A new tokeniser means new token ids, so reflash both the model and the app after
 
 ## Licences and credits
 
-- **Code and model:** MIT (`LICENSE`). `firmware/src/llm.h` is from
-  [slvDev/esp32-ai](https://github.com/slvDev/esp32-ai), MIT (`LICENSE-esp32-ai`), and
+- **Code and model:** MIT (`LICENSE`). `firmware/src/llm.h`, `llm_s3.h` and
+  `llm_s3_dot.S` are from [justinmclean/esp32-ai](https://github.com/justinmclean/esp32-ai),
+  a fork of [slvDev/esp32-ai](https://github.com/slvDev/esp32-ai), MIT
+  (`LICENSE-esp32-ai`), with vector kernels from
+  [msb-msb/esp32-ai](https://github.com/msb-msb/esp32-ai) (MIT), and
   `training/esp32-ai.patch` changes that project's training script.
 - **Training text:** Shakespeare's plays are public domain. The text is
   [Project Gutenberg](https://www.gutenberg.org/ebooks/100)'s Complete Works, from the
