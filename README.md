@@ -43,14 +43,15 @@ The same files, with a model card and the full-precision weights for fine-tuning
 `firmware/src` (`llm.h`, `llm_s3.h` and `llm_s3_dot.S`) is from
 [justinmclean/esp32-ai](https://github.com/justinmclean/esp32-ai) at commit `074f6bd`,
 which adds the ESP32-S3's vector instructions, a quantised attention cache and the second
-core: 7.2 tokens a second became 13.
+core: 7.2 tokens a second became 13. Redrawing only the line of text that changed,
+instead of the whole page, took it to 23.
 
 ## How it works
 
 - **A scene is text:** the device starts the model at its end-of-text token, the point
   where one piece of a play ends and the next begins, and the model writes speeches: a
   speaker's name and a colon, the lines, a blank line, the next speaker. It writes one token
-  at a time, at about 13 tokens a second, up to 256 tokens (about 25 lines), or until
+  at a time, at about 23 tokens a second, up to 256 tokens (about 25 lines), or until
   it ends the scene itself.
 - **Sampling:** each token is picked from the 40 likeliest at temperature 0.8, so every
   scene is different.

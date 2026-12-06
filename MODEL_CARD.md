@@ -30,7 +30,7 @@ writes it.
 
 The model starts at its end-of-text token and writes speeches in this layout: a speaker's
 name and a colon on one line, the lines spoken, a blank line, then the next speaker. It
-runs on the ESP32-S3 with 4-bit weights at about 13 tokens a second, up to 256 tokens a
+runs on the ESP32-S3 with 4-bit weights at about 23 tokens a second, up to 256 tokens a
 scene.
 
 - **Developed by:** Justin McLean
@@ -116,7 +116,7 @@ has them, and updates go to the full-precision weights.
 
 - 2.9 million parameters (1.1 million in the core); 1.5 MB on the device at 4 bits
 - About 4 minutes of training on an Apple M3 MacBook
-- On the device: about 13 tokens a second
+- On the device: about 23 tokens a second
 
 ## Evaluation
 

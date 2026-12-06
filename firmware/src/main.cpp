@@ -83,7 +83,7 @@ static int sample() {
 // ---- screen ------------------------------------------------------------------------------
 static int W, H;
 static const int TOP_H = 28, TEXT_Y = 30, BTN_Y = 272, BTN_H = 42;
-static M5Canvas page(&M5.Display);
+static M5Canvas lineBuf(&M5.Display);       // one row of text, pushed to the display on its own
 static bool typing = false;                 // type into the computer too: off until you turn it on
 static String text;                         // the scene so far
 
@@ -109,58 +109,78 @@ static void drawButtons(bool busy) {
 }
 
 // The scene, word-wrapped, showing the end of it: older lines scroll off the top.
+// Lines a newline or a wrap has finished never change, so each token re-wraps only the
+// unfinished last line, and only the rows that changed are sent to the display: usually one
+// row of 16 pixels instead of the whole text area.
+static const int LINE_H = 16, KEEP = 16;
+static int ROWS;
+static String done[KEEP];                   // the last finished lines
+static bool doneName[KEEP];                 // a speaker's name: colour it
+static int nDone;                           // finished lines so far
+static int lineStart;                       // where in text the unfinished line starts
+static bool lineWrapped, startOfSpeech;     // it began with a wrap; it starts a speech
+static String shown[KEEP];                  // what each row on the screen has now
+static bool shownName[KEEP];
+
+static void finish(const String &l, bool name) {
+  if (nDone >= KEEP) {
+    int k = nDone % KEEP;
+    done[k] = l; doneName[k] = name;
+  } else { done[nDone] = l; doneName[nDone] = name; }
+  nDone++;
+}
+
+static void setText(const String &t) {
+  text = t;
+  nDone = 0; lineStart = 0; lineWrapped = false; startOfSpeech = true;
+}
+
+// A name is a whole line of its own, ending in a colon, that starts a speech: the first
+// line, or one after a blank line. A wrapped piece of verse that happens to end in a colon
+// isn't one.
 static void drawText() {
-  page.fillSprite(TFT_BLACK);
-  page.setFont(&fonts::Font2);
-  page.setTextColor(TFT_WHITE);
-  page.setTextDatum(top_left);
-  const int lineH = 16, maxW = W - 12, rows = (BTN_Y - TEXT_Y - 4) / lineH;
-  static String lines[64];
-  static bool names[64];                    // a speaker's name: colour it
-  int n = 0;
+  const int maxW = W - 12;
   String cur;
-  auto push = [&](const String &l, bool name) {
-    if (n == 64) {
-      for (int i = 1; i < 64; i++) { lines[i - 1] = lines[i]; names[i - 1] = names[i]; }
-      n = 63;
-    }
-    lines[n] = l;
-    names[n++] = name;
-  };
-  // A name is a whole line of its own, ending in a colon, that starts a speech: the first
-  // line, or one after a blank line. A wrapped piece of verse that happens to end in a colon
-  // isn't one.
-  bool startOfSpeech = true, wrapped = false;
-  int i = 0;
+  bool wrapped = lineWrapped, sos = startOfSpeech;
+  int i = lineStart;
   while (i < (int)text.length()) {
     if (text[i] == '\n') {
-      push(cur, startOfSpeech && !wrapped && cur.endsWith(":"));
-      startOfSpeech = cur.length() == 0;    // a blank line: the next line starts a speech
+      finish(cur, sos && !wrapped && cur.endsWith(":"));
+      sos = cur.length() == 0;              // a blank line: the next line starts a speech
       cur = "";
       wrapped = false;
       i++;
+      lineStart = i; lineWrapped = false; startOfSpeech = sos;
       continue;
     }
     int j = i;
     while (j < (int)text.length() && text[j] != ' ' && text[j] != '\n') j++;
     String word = text.substring(i, j);
     String trial = cur.length() ? cur + " " + word : word;
-    if (page.textWidth(trial) > maxW && cur.length()) {
-      push(cur, false);
+    if (lineBuf.textWidth(trial) > maxW && cur.length()) {
+      finish(cur, false);
       cur = word;
       wrapped = true;
-      startOfSpeech = false;
+      sos = false;
+      lineStart = i; lineWrapped = true; startOfSpeech = false;
     } else cur = trial;
     i = j;
     if (i < (int)text.length() && text[i] == ' ') i++;
   }
-  push(cur, startOfSpeech && !wrapped && cur.endsWith(":"));
-  int first = max(0, n - rows);
-  for (int k = first; k < n; k++) {
-    page.setTextColor(names[k] ? TFT_YELLOW : TFT_WHITE);
-    page.drawString(lines[k], 6, (k - first) * lineH);
+  bool curName = sos && !wrapped && cur.endsWith(":");
+  int n = nDone + 1, first = max(0, n - ROWS);
+  static const String blank;
+  for (int r = 0; r < ROWS; r++) {
+    int k = first + r;
+    const String &l = k < nDone ? done[k % KEEP] : k == nDone ? cur : blank;
+    bool name = k < nDone ? doneName[k % KEEP] : k == nDone && curName;
+    if (l == shown[r] && name == shownName[r]) continue;
+    lineBuf.fillSprite(TFT_BLACK);
+    lineBuf.setTextColor(name ? TFT_YELLOW : TFT_WHITE);
+    lineBuf.drawString(l, 6, 0);
+    lineBuf.pushSprite(0, TEXT_Y + r * LINE_H);
+    shown[r] = l; shownName[r] = name;
   }
-  page.pushSprite(0, TEXT_Y);
 }
 
 static void screenshot() {
@@ -185,16 +205,16 @@ static void typeOut(const uint8_t *b, int len) {
 // ---- writing a scene -----------------------------------------------------------------------
 static void writeScene() {
   drawButtons(true);
-  text = "";
+  setText("");
   if (typing)                               // time to click into a text editor
     for (int i = 3; i >= 1; i--) {
       char s[40];
       snprintf(s, sizeof s, "Click into a text editor: %d", i);
-      text = s;
+      setText(s);
       drawText();
       delay(1000);
     }
-  text = "";
+  setText("");
   drawTop("writing...");
   int pos = 0, tok = EOT_ID;
   int64_t t0 = esp_timer_get_time();
@@ -232,13 +252,16 @@ void setup() {
   W = M5.Display.width();
   H = M5.Display.height();
   M5.Display.fillScreen(TFT_BLACK);
-  page.setPsram(true);
-  page.createSprite(W, BTN_Y - TEXT_Y - 2);
+  ROWS = (BTN_Y - TEXT_Y - 4) / LINE_H;
   drawTop("loading...");
   loadModel();
+  lineBuf.setPsram(false);                  // internal RAM: 7.5 KB, after the model has its share
+  if (!lineBuf.createSprite(W, LINE_H)) { lineBuf.setPsram(true); lineBuf.createSprite(W, LINE_H); }
+  lineBuf.setFont(&fonts::Font2);
+  lineBuf.setTextDatum(top_left);
   drawTop("trained on Shakespeare");
-  text = "Tap Write a scene. To have it typed into your computer too, open a text editor, "
-         "then turn typing on.";
+  setText("Tap Write a scene. To have it typed into your computer too, open a text editor, "
+         "then turn typing on.");
   drawText();
   drawButtons(false);
 }
