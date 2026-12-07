@@ -108,39 +108,43 @@ static void drawButtons(bool busy) {
   M5.Display.drawString(typing ? "Typing: on" : "Typing: off", 3 * W / 4, BTN_Y + BTN_H / 2);
 }
 
-// The scene, word-wrapped, showing the end of it: older lines scroll off the top.
+// The scene, word-wrapped. While it is being written the end shows and older lines scroll
+// off the top; once it is done, drag up or down in the text to read the rest.
 // Lines a newline or a wrap has finished never change, so each token re-wraps only the
 // unfinished last line, and only the rows that changed are sent to the display: usually one
 // row of 16 pixels instead of the whole text area.
 static const int LINE_H = 16, KEEP = 16;
 static int ROWS;
-static String done[KEEP];                   // the last finished lines
-static bool doneName[KEEP];                 // a speaker's name: colour it
+static std::vector<String> done;            // the finished lines
+static std::vector<bool> doneName;          // a speaker's name: colour it
 static int nDone;                           // finished lines so far
+static String cur;                          // the unfinished last line
+static bool curName;
+static int scrollTop = -1;                  // first line shown, or -1 to follow the end
 static int lineStart;                       // where in text the unfinished line starts
 static bool lineWrapped, startOfSpeech;     // it began with a wrap; it starts a speech
 static String shown[KEEP];                  // what each row on the screen has now
 static bool shownName[KEEP];
 
 static void finish(const String &l, bool name) {
-  if (nDone >= KEEP) {
-    int k = nDone % KEEP;
-    done[k] = l; doneName[k] = name;
-  } else { done[nDone] = l; doneName[nDone] = name; }
+  done.push_back(l); doneName.push_back(name);
   nDone++;
 }
 
 static void setText(const String &t) {
   text = t;
+  done.clear(); doneName.clear(); cur = ""; curName = false; scrollTop = -1;
   nDone = 0; lineStart = 0; lineWrapped = false; startOfSpeech = true;
 }
 
 // A name is a whole line of its own, ending in a colon, that starts a speech: the first
 // line, or one after a blank line. A wrapped piece of verse that happens to end in a colon
 // isn't one.
+static void drawRows();
+
 static void drawText() {
   const int maxW = W - 12;
-  String cur;
+  cur = "";
   bool wrapped = lineWrapped, sos = startOfSpeech;
   int i = lineStart;
   while (i < (int)text.length()) {
@@ -167,13 +171,20 @@ static void drawText() {
     i = j;
     if (i < (int)text.length() && text[i] == ' ') i++;
   }
-  bool curName = sos && !wrapped && cur.endsWith(":");
-  int n = nDone + 1, first = max(0, n - ROWS);
+  curName = sos && !wrapped && cur.endsWith(":");
+  drawRows();
+}
+
+static int maxTop() { return max(0, nDone + 1 - ROWS); }
+
+// The rows on screen, from scrollTop (or the end); only rows that changed are redrawn.
+static void drawRows() {
+  int first = scrollTop < 0 ? maxTop() : min(scrollTop, maxTop());
   static const String blank;
   for (int r = 0; r < ROWS; r++) {
     int k = first + r;
-    const String &l = k < nDone ? done[k % KEEP] : k == nDone ? cur : blank;
-    bool name = k < nDone ? doneName[k % KEEP] : k == nDone && curName;
+    const String &l = k < nDone ? done[k] : k == nDone ? cur : blank;
+    bool name = k < nDone ? (bool)doneName[k] : k == nDone && curName;
     if (l == shown[r] && name == shownName[r]) continue;
     lineBuf.fillSprite(TFT_BLACK);
     lineBuf.setTextColor(name ? TFT_YELLOW : TFT_WHITE);
@@ -181,6 +192,19 @@ static void drawText() {
     lineBuf.pushSprite(0, TEXT_Y + r * LINE_H);
     shown[r] = l; shownName[r] = name;
   }
+  // A thin bar on the right shows where you are when the scene is longer than the screen.
+  int n = nDone + 1;
+  M5.Display.fillRect(W - 3, TEXT_Y, 3, ROWS * LINE_H, TFT_BLACK);
+  if (n > ROWS) {
+    int h = max(8, ROWS * LINE_H * ROWS / n), y = (ROWS * LINE_H - h) * first / maxTop();
+    M5.Display.fillRect(W - 3, TEXT_Y + y, 3, h, TFT_DARKGREY);
+  }
+}
+
+static void scrollTo(int top) {
+  top = constrain(top, 0, maxTop());
+  scrollTop = top == maxTop() ? -1 : top;
+  drawRows();
 }
 
 static void screenshot() {
@@ -268,6 +292,7 @@ void setup() {
 
 void loop() {
   static char line[24];
+  static int dragAcc = 0;
   static int len;
   bool write = false;
   while (Serial.available()) {
@@ -277,6 +302,7 @@ void loop() {
       if (!strcmp(line, "shot")) screenshot();
       if (!strcmp(line, "write")) write = true;
       if (!strncmp(line, "tap ", 4)) sscanf(line + 4, "%d %d", &fakeX, &fakeY);
+      if (!strncmp(line, "scroll ", 7)) scrollTo(atoi(line + 7));
       len = 0;
     } else if (len < 23) line[len++] = c;
   }
@@ -285,6 +311,18 @@ void loop() {
   int x = fakeX >= 0 ? fakeX : t.x, y = fakeX >= 0 ? fakeY : t.y;
   bool clicked = fakeX >= 0 || t.wasClicked();
   fakeX = -1;
+  // Swipe in the text to scroll: a finger moving down shows earlier lines. The position is
+  // tracked here while the finger is down, as M5Unified calls a quick swipe a flick, not a drag.
+  static int lastY = -1;
+  if (t.isPressed() && t.base_y >= TEXT_Y && t.base_y < BTN_Y) {
+    if (lastY >= 0) dragAcc += t.y - lastY;
+    lastY = t.y;
+    int lines = dragAcc / LINE_H;
+    if (lines) {
+      dragAcc -= lines * LINE_H;
+      scrollTo((scrollTop < 0 ? maxTop() : scrollTop) - lines);
+    }
+  } else { dragAcc = 0; lastY = -1; }
   if (clicked && y >= BTN_Y) {
     if (x < W / 2) write = true;
     else { typing = !typing; drawButtons(false); }
