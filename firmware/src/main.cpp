@@ -12,6 +12,7 @@
 #include "USB.h"
 #include "USBHIDKeyboard.h"
 #include "esp_partition.h"
+#include "model_dir.h"
 #include "llm_s3.h"     // the ESP32-S3 vector kernels; before llm.h
 #include "llm.h"
 #include "vocab.h"
@@ -47,7 +48,8 @@ static void loadModel() {
   if (!part) fatal("no model partition");
   const void *base;
   esp_partition_mmap_handle_t h;
-  if (esp_partition_mmap(part, MODEL_OFFSET, part->size - MODEL_OFFSET, ESP_PARTITION_MMAP_DATA, &base, &h) != ESP_OK)
+  size_t off = model_dir_find(part, "bard-lite", MODEL_OFFSET);   // the lookup table, else MODEL_OFFSET
+  if (esp_partition_mmap(part, off, part->size - off, ESP_PARTITION_MMAP_DATA, &base, &h) != ESP_OK)
     fatal("could not map the model");
   if (llm_load((const uint8_t *)base, &model)) fatal("no model at 0x5A0000: pio run -t upload_model");
   if (model.out_vocab != VOCAB_N) fatal("model and vocab.h don't match");
