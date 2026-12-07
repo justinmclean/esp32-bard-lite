@@ -85,7 +85,7 @@ Tap reset to start it, then tap **Write a scene**.
 
 ## Files
 
-- `model.bin`: the device model, 4-bit weights (1.5 MB). Flashed at 0xC00000.
+- `model.bin`: the device model, 4-bit weights (1.5 MB). Flashed at 0x5A0000.
 - `tokenizer.json`: the byte-level BPE tokeniser (2,048 tokens).
 - `bard-lite.safetensors`: full-precision weights (11 MB), for fine-tuning. The
   repository's `training/weights.py` turns them into a checkpoint training can start from.

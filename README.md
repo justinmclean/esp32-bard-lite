@@ -110,7 +110,7 @@ pio run -t upload_model
 pio run -t upload
 ```
 
-Tap reset once to start it. The model goes into flash at 0xC00000, in the `model`
+Tap reset once to start it. The model goes into flash at 0x5A0000, in the `model`
 partition in `partitions.csv`.
 
 - **Typing starts off,** so a scene only appears on the CoreS3's screen. To have it typed,

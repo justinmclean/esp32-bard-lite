@@ -17,7 +17,7 @@
 #include "vocab.h"
 
 #ifndef MODEL_OFFSET
-#define MODEL_OFFSET 0xA70000               // 0xC00000 in flash: after the other demos' models
+#define MODEL_OFFSET 0x410000               // within the "model" partition (packed layout)
 #endif
 static const float TEMPERATURE = 0.8f;
 static const int TOP_K = 40;
@@ -49,7 +49,7 @@ static void loadModel() {
   esp_partition_mmap_handle_t h;
   if (esp_partition_mmap(part, MODEL_OFFSET, part->size - MODEL_OFFSET, ESP_PARTITION_MMAP_DATA, &base, &h) != ESP_OK)
     fatal("could not map the model");
-  if (llm_load((const uint8_t *)base, &model)) fatal("no model at 0xC00000: pio run -t upload_model");
+  if (llm_load((const uint8_t *)base, &model)) fatal("no model at 0x5A0000: pio run -t upload_model");
   if (model.out_vocab != VOCAB_N) fatal("model and vocab.h don't match");
   Cfg *c = &model.c;
   int D = c->dim, L = c->n_layers, P = c->ple_dim, F = c->ffn, S = c->seq_len;
