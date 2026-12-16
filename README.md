@@ -28,6 +28,10 @@ The scenes are made up by a 1.5 MB model trained from scratch on Shakespeare's p
 sound like Shakespeare and keep to his layout, but they rarely make sense for long, and
 about one word in 30 is invented.
 
+No board? [Try it in your browser](https://huggingface.co/spaces/jmclean/esp32-bard-lite-demo):
+the same model file and the same 4-bit arithmetic, in JavaScript. The page's source is in
+`space/`.
+
 ## The model
 
 The trained model is in this repo: **`firmware/model/model.bin`** (1.5 MB), with its

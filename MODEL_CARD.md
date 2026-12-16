@@ -44,6 +44,8 @@ scene.
 ### Model Sources
 
 - **Repository:** https://github.com/justinmclean/esp32-bard-lite
+- **Demo:** https://huggingface.co/spaces/jmclean/esp32-bard-lite-demo, the same model
+  file and arithmetic in your browser
 
 ## Uses
 

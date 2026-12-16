@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Bard Lite</title>
+<style>
+  :root { --bg: #111418; --panel: #1b2027; --edge: #4a5563; --text: #eef2f6; --dim: #9aa6b4; --accent: #e0b04a; --name: #7fc4ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 20px 14px 28px; }
+  h1 { font-size: 1.35rem; margin: 0 0 4px; }
+  p.lead { color: var(--dim); margin: 0 0 16px; }
+  a { color: var(--accent); }
+  #device { background: var(--panel); border-radius: 14px; padding: 10px; }
+  #status { color: var(--dim); font-size: 0.85rem; padding: 2px 4px 8px; min-height: 1.6em; }
+  #text { background: #000; border-radius: 8px; padding: 12px 14px; height: 26em; overflow-y: auto; font: 1.02rem/1.5 Georgia, "Times New Roman", serif; white-space: pre-wrap; word-wrap: break-word; }
+  #text .who { color: var(--name); font: bold 0.9rem/1.5 system-ui, sans-serif; letter-spacing: 0.04em; }
+  #text .cursor { color: var(--accent); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  #controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 10px; }
+  button { background: #7a5a12; border: 1px solid var(--accent); border-radius: 8px; color: var(--text); font: inherit; font-weight: 600; padding: 10px 18px; cursor: pointer; }
+  button:disabled { background: #2a313b; border-color: var(--edge); color: var(--dim); cursor: default; }
+  label { color: var(--dim); font-size: 0.9rem; }
+  input[type=number] { width: 7.5em; background: #000; color: var(--text); border: 1px solid var(--edge); border-radius: 6px; padding: 5px 6px; font: inherit; }
+  .note { color: var(--dim); font-size: 0.88rem; margin-top: 14px; }
+  #check { white-space: pre-wrap; font: 0.85rem ui-monospace, Menlo, monospace; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bard Lite</h1>
+  <p class="lead">A small model, trained from scratch on Shakespeare's plays, writes a new scene. It is the same model file that runs on an ESP32-S3 microcontroller, with the same 4-bit arithmetic.</p>
+  <div id="device">
+    <div id="status">Loading the model…</div>
+    <div id="text"></div>
+    <div id="controls">
+      <button id="go" disabled>Write a scene</button>
+      <label>Seed <input id="seed" type="number" min="1" max="4294967295"></label>
+      <label><input id="slow" type="checkbox"> At the board's speed</label>
+    </div>
+  </div>
+  <p class="note">The model is <a href="https://huggingface.co/jmclean/esp32-bard-lite">jmclean/esp32-bard-lite</a>: 2.9 million parameters with 4-bit weights, 1.5 MB. It starts from nothing and writes up to 256 tokens, picking each from its 40 likeliest at temperature 0.8, as the board does. An M5Stack CoreS3 writes about 23 tokens a second and types the scene into a computer as a USB keyboard. The same seed writes the same scene.</p>
+  <p class="note">Code for the board: <a href="https://github.com/justinmclean/esp32-bard-lite">justinmclean/esp32-bard-lite</a>.</p>
+  <div id="check"></div>
+</main>
+<script src="bard.js"></script>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+const BASE = "https://huggingface.co/jmclean/esp32-bard-lite/resolve/main/";
+const MODEL = params.get("model") || BASE + "model.bin";
+const TOKENIZER = params.get("tokenizer") || BASE + "tokenizer.json";
+const TOP_K = 40, TEMP = 0.8, BOARD_TOKENS_A_SECOND = 23;
+const $ = (id) => document.getElementById(id);
+let model, bytes, busy = false;
+
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+// A speaker's name is a whole line ending in a colon that starts a speech: the first
+// line, or one after a blank line. The board's rule.
+function render(text, writing) {
+  const lines = text.split("\n"), out = [];
+  let startOfSpeech = true;
+  lines.forEach((ln, i) => {
+    const done = i < lines.length - 1 || !writing;
+    if (startOfSpeech && done && /^[^\s:][^:]*:$/.test(ln)) out.push(`<span class="who">${esc(ln)}</span>`);
+    else out.push(esc(ln));
+    startOfSpeech = ln.trim() === "";
+  });
+  const el = $("text");
+  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  el.innerHTML = out.join("\n") + (writing ? '<span class="cursor">▌</span>' : "");
+  if (atEnd) el.scrollTop = el.scrollHeight;
+}
+
+function newSeed() { return (crypto.getRandomValues(new Uint32Array(1))[0] >>> 0) || 1; }
+
+async function write() {
+  if (busy) return;
+  busy = true; $("go").disabled = true;
+  let seed = parseInt($("seed").value, 10);
+  if (!(seed >= 1 && seed <= 4294967295)) { seed = newSeed(); $("seed").value = seed; }
+  const slow = $("slow").checked, s = BardLite.session(model), rnd = BardLite.rng(seed);
+  const dec = new TextDecoder();
+  let text = "", logits = s.forward(0, 0), pos = 1, steps = 0, busyMs = 0;
+  const t0 = performance.now();
+  $("status").textContent = "Writing…";
+  while (pos < model.c.seq) {
+    const t = performance.now();
+    const tok = BardLite.sampleTopK(logits, model.c.outVocab, TOP_K, TEMP, rnd());
+    if (tok === 0) break;
+    text += dec.decode(bytes[tok], { stream: true });
+    logits = s.forward(tok, pos++);
+    steps++;
+    busyMs += performance.now() - t;
+    render(text, true);
+    // yield to the page: each token at the board's pace, or a frame every few tokens
+    if (slow) await new Promise((r) => setTimeout(r, Math.max(0, t0 + steps * 1000 / BOARD_TOKENS_A_SECOND - performance.now())));
+    else if (steps % 4 === 0) await new Promise((r) => requestAnimationFrame(r));
+  }
+  text += dec.decode();
+  render(text, false);
+  $("status").textContent = `${steps} tokens, ${(busyMs / steps).toFixed(1)} ms a token here (the board: about ${Math.round(1000 / BOARD_TOKENS_A_SECOND)} ms). Seed ${seed}.`;
+  $("seed").value = "";
+  $("seed").placeholder = "random";
+  busy = false; $("go").disabled = false;
+}
+
+// ?check: write the check scenes and compare them, token for token, with the C code's.
+async function check() {
+  const lines = (await (await fetch("check.txt")).text()).trim().split("\n").filter((l) => !l.startsWith("#"));
+  const out = [];
+  for (const ln of lines) {
+    const [seed, temp, ...want] = ln.split(" ");
+    const s = BardLite.session(model), rnd = BardLite.rng(+seed), got = [];
+    let logits = s.forward(0, 0), pos = 1;
+    while (pos < model.c.seq) {
+      const tok = BardLite.sampleTopK(logits, model.c.outVocab, TOP_K, +temp, rnd());
+      got.push(tok); if (tok === 0) break;
+      logits = s.forward(tok, pos++);
+    }
+    const ok = got.join(" ") === want.join(" ");
+    out.push(`seed ${seed} temperature ${temp}: ${ok ? "same" : "DIFFERENT"} (${want.length} tokens)`);
+  }
+  $("check").textContent = out.join("\n");
+}
+
+Promise.all([
+  fetch(MODEL).then((r) => { if (!r.ok) throw new Error(`model: HTTP ${r.status}`); return r.arrayBuffer(); }),
+  fetch(TOKENIZER).then((r) => { if (!r.ok) throw new Error(`tokeniser: HTTP ${r.status}`); return r.json(); }),
+]).then(([buf, tok]) => {
+  model = BardLite.load(buf);
+  bytes = BardLite.tokenBytes(tok);
+  $("status").textContent = `Ready: ${(buf.byteLength / 1e6).toFixed(1)} MB model loaded.`;
+  $("seed").placeholder = "random";
+  $("go").disabled = false;
+  $("go").onclick = write;
+  if (params.has("check")) check();
+}).catch((e) => { $("status").textContent = "Could not load the model: " + e.message; });
+</script>
+</body>
+</html>
