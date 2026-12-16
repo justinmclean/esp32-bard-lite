@@ -6,13 +6,15 @@
 // sees a keyboard.
 //
 // Typing starts off, so it only writes on its own screen until you turn typing on.
+// The model is read from flash if it is there, else from the SD card into PSRAM
+// (/models/bard-lite/model.bin, model_card.h).
 // Serial (115200): "write" writes a scene; "shot" saves the screen (tools/screenshot.py);
 // "tap X Y" touches the screen there.
 #include <M5Unified.h>
 #include "USB.h"
 #include "USBHIDKeyboard.h"
 #include "esp_partition.h"
-#include "model_dir.h"
+#include "model_card.h"   // and model_dir.h
 #include "llm_s3.h"     // the ESP32-S3 vector kernels; before llm.h
 #include "llm.h"
 #include "vocab.h"
@@ -43,16 +45,15 @@ static void fatal(const char *msg) {
 static void *ps(size_t n) { void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM); if (!p) fatal("out of PSRAM"); return p; }
 static void *sram(size_t n) { void *p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); if (!p) fatal("out of RAM"); return p; }
 
+static void drawTop(const char *right);
+static bool isBard(const uint8_t *b) { return !llm_load(b, &model) && model.out_vocab == VOCAB_N; }
+
 static void loadModel() {
-  const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "model");
-  if (!part) fatal("no model partition");
-  const void *base;
-  esp_partition_mmap_handle_t h;
-  size_t off = model_dir_find(part, "bard-lite", MODEL_OFFSET);   // the lookup table, else MODEL_OFFSET
-  if (esp_partition_mmap(part, off, part->size - off, ESP_PARTITION_MMAP_DATA, &base, &h) != ESP_OK)
-    fatal("could not map the model");
-  if (llm_load((const uint8_t *)base, &model)) fatal("no model at 0x5A0000: pio run -t upload_model");
-  if (model.out_vocab != VOCAB_N) fatal("model and vocab.h don't match");
+  if (!model_flash("bard-lite", MODEL_OFFSET, isBard)) {
+    drawTop("reading the card...");
+    if (!model_card("bard-lite", isBard))
+      fatal("no model in flash (pio run -t upload_model) or on the card (/models/bard-lite/model.bin)");
+  }
   Cfg *c = &model.c;
   int D = c->dim, L = c->n_layers, P = c->ple_dim, F = c->ffn, S = c->seq_len;
   s.x = (float *)sram(D * 4);
