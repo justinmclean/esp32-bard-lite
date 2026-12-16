@@ -49,8 +49,11 @@
 "use strict";
 const params = new URLSearchParams(location.search);
 const BASE = "https://huggingface.co/jmclean/esp32-bard-lite/resolve/main/";
-const MODEL = params.get("model") || BASE + "model.bin";
-const TOKENIZER = params.get("tokenizer") || BASE + "tokenizer.json";
+// The model comes from this Space (model.bin.b64, the model repo's model.bin as base64
+// text, which the Space serves itself), else from the model repo through Hugging Face's
+// file servers, which some places get an HTTP 502 from.
+const MODEL = params.get("model");
+const TOKENIZER = params.get("tokenizer");
 const TOP_K = 40, TEMP = 0.8, BOARD_TOKENS_A_SECOND = 23;
 const $ = (id) => document.getElementById(id);
 let model, bytes, busy = false;
@@ -126,9 +129,34 @@ async function check() {
   $("check").textContent = out.join("\n");
 }
 
+// Hugging Face's download server sometimes answers 502 for a moment: try again a few times.
+async function get(url, what, read) {
+  for (let i = 0; ; i++) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return await read(r);
+      if (i >= 3 || r.status < 500) throw new Error(`${what}: HTTP ${r.status}`);
+    } catch (e) {
+      if (i >= 3 || /HTTP 4/.test(e.message)) throw e;
+    }
+    $("status").textContent = `Loading the model… (trying again)`;
+    await new Promise((res) => setTimeout(res, 1000 * (i + 1)));
+  }
+}
+
+function unbase64(t) {
+  const s = atob(t.replace(/\s/g, "")), b = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  return b.buffer;
+}
+
 Promise.all([
-  fetch(MODEL).then((r) => { if (!r.ok) throw new Error(`model: HTTP ${r.status}`); return r.arrayBuffer(); }),
-  fetch(TOKENIZER).then((r) => { if (!r.ok) throw new Error(`tokeniser: HTTP ${r.status}`); return r.json(); }),
+  MODEL ? get(MODEL, "model", (r) => r.arrayBuffer())
+    : get("model.bin.b64", "model", (r) => r.text()).then(unbase64)
+        .catch(() => get(BASE + "model.bin", "model", (r) => r.arrayBuffer())),
+  TOKENIZER ? get(TOKENIZER, "tokeniser", (r) => r.json())
+    : get("tokenizer.json", "tokeniser", (r) => r.json())
+        .catch(() => get(BASE + "tokenizer.json", "tokeniser", (r) => r.json())),
 ]).then(([buf, tok]) => {
   model = BardLite.load(buf);
   bytes = BardLite.tokenBytes(tok);
